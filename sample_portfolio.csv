@@ -1,0 +1,9 @@
+Portfolio Name,Stock Symbol,Stock Name,Quantity,Average Cost
+Tech Stocks,AAPL,Apple Inc.,100,150.50
+Tech Stocks,GOOGL,Alphabet Inc.,50,2500.00
+Tech Stocks,MSFT,Microsoft Corporation,75,300.00
+Growth Stocks,TSLA,Tesla Inc.,25,800.00
+Growth Stocks,NVDA,NVIDIA Corporation,30,400.00
+Dividend Stocks,JNJ,Johnson & Johnson,50,160.00
+Dividend Stocks,PG,Procter & Gamble Co,40,140.00
+Dividend Stocks,KO,Coca-Cola Company,80,55.00

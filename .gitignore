@@ -1,0 +1,31 @@
+# Flutter
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+pubspec.lock
+
+# Python backend
+backend/venv/
+backend/__pycache__/
+backend/*.pyc
+backend/.env
+**/__pycache__/
+**/*.pyc
+
+# Firebase
+.firebase/
+firebase-debug.log
+.firebaserc.local
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/settings.json
+*.iml
+
+# Logs
+*.log
