@@ -28,6 +28,9 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
   String _groupBy = 'None';
   final List<String> _groupOptions = ['None', 'Sector', 'Industry'];
 
+  // Refresh state
+  bool _isRefreshing = false;
+
   @override
   void initState() {
     super.initState();
@@ -35,6 +38,29 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
   }
 
   Portfolio get currentPortfolio => _sortedPortfolio ?? widget.portfolio;
+
+  Future<void> _refreshPrices() async {
+    setState(() => _isRefreshing = true);
+    try {
+      final refreshed = await ApiService.refreshPortfolioPrices(
+        widget.portfolio.portfolioName,
+        sortBy: _sortBy,
+        sortOrder: _sortOrder,
+      );
+      setState(() {
+        _sortedPortfolio = refreshed;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Prices refreshed successfully')),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to refresh: ${e.toString()}')),
+      );
+    } finally {
+      setState(() => _isRefreshing = false);
+    }
+  }
 
   Future<void> _sortByColumn(String column) async {
     final newSortOrder = (_sortBy == column && _sortOrder == 'asc') ? 'desc' : 'asc';
@@ -81,6 +107,22 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
             color: const Color(0xFF1A1D29),
           ),
         ),
+        actions: [
+          _isRefreshing
+              ? const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              : IconButton(
+                  onPressed: _refreshPrices,
+                  icon: const Icon(Icons.refresh, color: Color(0xFF1A1D29)),
+                  tooltip: 'Refresh prices',
+                ),
+        ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
