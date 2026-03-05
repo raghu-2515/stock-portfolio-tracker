@@ -607,6 +607,8 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
         ],
         _buildPriceChart(_analysis!, avgPurchaseCost: _avgPurchaseCost),
         const SizedBox(height: 24),
+        _buildPriceBarChart(_analysis!),
+        const SizedBox(height: 24),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -648,6 +650,16 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
             Expanded(
               child: _buildPriceChart(s2, title: '${s2.symbol} Price History'),
             ),
+          ],
+        ),
+        const SizedBox(height: 24),
+        // Side-by-side bar charts
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: _buildPriceBarChart(s1, title: '${s1.symbol} Avg Price by Period')),
+            const SizedBox(width: 16),
+            Expanded(child: _buildPriceBarChart(s2, title: '${s2.symbol} Avg Price by Period')),
           ],
         ),
         const SizedBox(height: 24),
@@ -1361,7 +1373,17 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
     }
 
     final candles = analysis.candles;
-    final ma50 = _calculateMovingAverage(candles, 50);
+    final closes = candles.map((c) => c.close).toList();
+    final maPeriod = _selectedDays >= 365 ? 200 : 50;
+    final maLabel = _selectedDays >= 365 ? '200-Day MA' : '50-Day MA';
+    final ma = _calculateMovingAverage(candles, maPeriod);
+
+    final mean = closes.reduce((a, b) => a + b) / closes.length;
+    final variance = closes
+            .map((c) => (c - mean) * (c - mean))
+            .reduce((a, b) => a + b) /
+        closes.length;
+    final stdDev = sqrt(variance);
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -1424,6 +1446,62 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
                               'Avg Cost: \$${avgPurchaseCost.toStringAsFixed(2)}',
                         ),
                       ),
+                    HorizontalLine(
+                      y: mean + stdDev,
+                      color: const Color(0xFF8B5CF6).withValues(alpha: 0.6),
+                      strokeWidth: 1,
+                      dashArray: [4, 4],
+                      label: HorizontalLineLabel(
+                        show: true,
+                        alignment: Alignment.topRight,
+                        padding: const EdgeInsets.only(right: 5, bottom: 2),
+                        style: GoogleFonts.inter(
+                            fontSize: 9, color: const Color(0xFF8B5CF6)),
+                        labelResolver: (_) => '+1σ',
+                      ),
+                    ),
+                    HorizontalLine(
+                      y: mean - stdDev,
+                      color: const Color(0xFF8B5CF6).withValues(alpha: 0.6),
+                      strokeWidth: 1,
+                      dashArray: [4, 4],
+                      label: HorizontalLineLabel(
+                        show: true,
+                        alignment: Alignment.topRight,
+                        padding: const EdgeInsets.only(right: 5, bottom: 2),
+                        style: GoogleFonts.inter(
+                            fontSize: 9, color: const Color(0xFF8B5CF6)),
+                        labelResolver: (_) => '-1σ',
+                      ),
+                    ),
+                    HorizontalLine(
+                      y: mean + 2 * stdDev,
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.6),
+                      strokeWidth: 1,
+                      dashArray: [4, 4],
+                      label: HorizontalLineLabel(
+                        show: true,
+                        alignment: Alignment.topRight,
+                        padding: const EdgeInsets.only(right: 5, bottom: 2),
+                        style: GoogleFonts.inter(
+                            fontSize: 9, color: const Color(0xFFF59E0B)),
+                        labelResolver: (_) => '+2σ',
+                      ),
+                    ),
+                    HorizontalLine(
+                      y: mean - 2 * stdDev,
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.6),
+                      strokeWidth: 1,
+                      dashArray: [4, 4],
+                      label: HorizontalLineLabel(
+                        show: true,
+                        alignment: Alignment.topRight,
+                        padding: const EdgeInsets.only(right: 5, bottom: 2),
+                        style: GoogleFonts.inter(
+                            fontSize: 9, color: const Color(0xFFF59E0B)),
+                        labelResolver: (_) => '-2σ',
+                      ),
+                    ),
                   ],
                 ),
                 titlesData: FlTitlesData(
@@ -1489,9 +1567,9 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
                     barWidth: 2,
                     dotData: const FlDotData(show: false),
                   ),
-                  if (ma50.isNotEmpty)
+                  if (ma.isNotEmpty)
                     LineChartBarData(
-                      spots: ma50,
+                      spots: ma,
                       isCurved: true,
                       color: const Color(0xFFEF4444),
                       barWidth: 1.5,
@@ -1503,16 +1581,244 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
             ),
           ),
           const SizedBox(height: 16),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 16,
+            runSpacing: 8,
+            children: [
+              _buildLegendItem('Close Price', const Color(0xFF667EEA)),
+              if (avgPurchaseCost != null)
+                _buildLegendItem('Avg Cost', const Color(0xFFFB923C)),
+              _buildLegendItem(maLabel, const Color(0xFFEF4444)),
+              _buildLegendItem('±1σ', const Color(0xFF8B5CF6)),
+              _buildLegendItem('±2σ', const Color(0xFFF59E0B)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPriceBarChart(StockAnalysis analysis, {String? title}) {
+    if (analysis.candles.isEmpty) return const SizedBox.shrink();
+
+    final candles = analysis.candles;
+    final bool byQuarter = _selectedDays >= 365;
+
+    // Aggregate candles into weekly or quarterly buckets (preserving order)
+    final List<_PriceBucket> buckets = [];
+    String? currentKey;
+    List<double> currentPrices = [];
+
+    for (final candle in candles) {
+      String key;
+      if (byQuarter) {
+        final q = ((candle.date.month - 1) ~/ 3) + 1;
+        key = "Q$q '${candle.date.year.toString().substring(2)}";
+      } else {
+        final weekStart =
+            candle.date.subtract(Duration(days: candle.date.weekday - 1));
+        key = DateFormat('MMM d').format(weekStart);
+      }
+
+      if (key != currentKey) {
+        if (currentKey != null && currentPrices.isNotEmpty) {
+          final avg =
+              currentPrices.reduce((a, b) => a + b) / currentPrices.length;
+          buckets.add(_PriceBucket(currentKey!, avg));
+        }
+        currentKey = key;
+        currentPrices = [candle.close];
+      } else {
+        currentPrices.add(candle.close);
+      }
+    }
+    if (currentKey != null && currentPrices.isNotEmpty) {
+      buckets.add(_PriceBucket(
+          currentKey!, currentPrices.reduce((a, b) => a + b) / currentPrices.length));
+    }
+
+    if (buckets.isEmpty) return const SizedBox.shrink();
+
+    final minPrice =
+        buckets.map((b) => b.price).reduce((a, b) => a < b ? a : b);
+    final maxPrice =
+        buckets.map((b) => b.price).reduce((a, b) => a > b ? a : b);
+    final priceRange = maxPrice - minPrice;
+    final chartMinY = (minPrice - priceRange * 0.15).clamp(0.0, double.infinity);
+    final chartMaxY = maxPrice + priceRange * 0.1;
+
+    final double barWidth = buckets.length > 40
+        ? 4.0
+        : buckets.length > 20
+            ? 6.0
+            : 14.0;
+    final int labelInterval = buckets.length > 24
+        ? (buckets.length / 8).ceil()
+        : buckets.length > 12
+            ? 2
+            : 1;
+
+    final barGroups = buckets.asMap().entries.map((entry) {
+      final idx = entry.key;
+      final price = entry.value.price;
+      final prevPrice = idx > 0 ? buckets[idx - 1].price : price;
+      final barColor =
+          price >= prevPrice ? const Color(0xFF10B981) : const Color(0xFFEF4444);
+      return BarChartGroupData(
+        x: idx,
+        barRods: [
+          BarChartRodData(
+            fromY: chartMinY,
+            toY: price,
+            color: barColor,
+            width: barWidth,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(2)),
+          ),
+        ],
+      );
+    }).toList();
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                title ??
+                    '${analysis.symbol} Avg Price by ${byQuarter ? 'Quarter' : 'Week'}',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF1F2937),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0F4FF),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  byQuarter ? 'Quarterly' : 'Weekly',
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    color: const Color(0xFF667EEA),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            height: 220,
+            child: BarChart(
+              BarChartData(
+                alignment: BarChartAlignment.spaceAround,
+                minY: chartMinY,
+                maxY: chartMaxY,
+                barGroups: barGroups,
+                gridData: FlGridData(
+                  show: true,
+                  drawVerticalLine: false,
+                  getDrawingHorizontalLine: (value) => FlLine(
+                    color: const Color(0xFFE5E7EB),
+                    strokeWidth: 1,
+                  ),
+                ),
+                borderData: FlBorderData(
+                  show: true,
+                  border: Border.all(color: const Color(0xFFE5E7EB)),
+                ),
+                titlesData: FlTitlesData(
+                  bottomTitles: AxisTitles(
+                    sideTitles: SideTitles(
+                      showTitles: true,
+                      reservedSize: 36,
+                      getTitlesWidget: (value, meta) {
+                        final idx = value.toInt();
+                        if (idx < 0 ||
+                            idx >= buckets.length ||
+                            idx % labelInterval != 0) {
+                          return const SizedBox.shrink();
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            buckets[idx].label,
+                            style: const TextStyle(
+                              fontSize: 9,
+                              color: Color(0xFF6B7280),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  leftTitles: AxisTitles(
+                    sideTitles: SideTitles(
+                      showTitles: true,
+                      reservedSize: 50,
+                      getTitlesWidget: (value, meta) {
+                        return Text(
+                          '\$${value.toStringAsFixed(0)}',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: Color(0xFF6B7280),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  topTitles: const AxisTitles(
+                    sideTitles: SideTitles(showTitles: false),
+                  ),
+                  rightTitles: const AxisTitles(
+                    sideTitles: SideTitles(showTitles: false),
+                  ),
+                ),
+                barTouchData: BarTouchData(
+                  touchTooltipData: BarTouchTooltipData(
+                    getTooltipColor: (group) => const Color(0xFF1F2937),
+                    getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                      final bucket = buckets[group.x];
+                      return BarTooltipItem(
+                        '${bucket.label}\n\$${bucket.price.toStringAsFixed(2)}',
+                        GoogleFonts.inter(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _buildLegendItem('Close Price', const Color(0xFF667EEA)),
+              _buildLegendItem('Price Up', const Color(0xFF10B981)),
               const SizedBox(width: 24),
-              if (avgPurchaseCost != null)
-                _buildLegendItem(
-                    'Avg Purchase Cost', const Color(0xFFFB923C)),
-              if (avgPurchaseCost != null) const SizedBox(width: 24),
-              _buildLegendItem('50-Day MA', const Color(0xFFEF4444)),
+              _buildLegendItem('Price Down', const Color(0xFFEF4444)),
             ],
           ),
         ],
@@ -1880,4 +2186,10 @@ class _CompareRow {
   final String value2;
 
   _CompareRow(this.label, this.value1, this.value2);
+}
+
+class _PriceBucket {
+  final String label;
+  final double price;
+  _PriceBucket(this.label, this.price);
 }
