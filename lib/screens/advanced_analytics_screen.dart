@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -607,7 +608,7 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
         ],
         _buildPriceChart(_analysis!, avgPurchaseCost: _avgPurchaseCost),
         const SizedBox(height: 24),
-        _buildPriceBarChart(_analysis!),
+        _buildPriceBoxPlot(_analysis!),
         const SizedBox(height: 24),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -657,9 +658,9 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _buildPriceBarChart(s1, title: '${s1.symbol} Avg Price by Period')),
+            Expanded(child: _buildPriceBoxPlot(s1, title: '${s1.symbol} Price Distribution by Period')),
             const SizedBox(width: 16),
-            Expanded(child: _buildPriceBarChart(s2, title: '${s2.symbol} Avg Price by Period')),
+            Expanded(child: _buildPriceBoxPlot(s2, title: '${s2.symbol} Price Distribution by Period')),
           ],
         ),
         const SizedBox(height: 24),
@@ -1287,6 +1288,7 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
             ),
           ),
           const SizedBox(height: 16),
+          // Row 1: CAPM inputs & computed return
           Wrap(
             spacing: 32,
             runSpacing: 12,
@@ -1305,6 +1307,17 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
                 suffix: '%',
                 highlight: true,
               ),
+            ],
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Divider(color: Color(0xFFE5E7EB), height: 1),
+          ),
+          // Row 2: Price valuation — Current Price first, then Target Price
+          Wrap(
+            spacing: 32,
+            runSpacing: 12,
+            children: [
               _buildCAPMMetric(
                   'Current Price', capm.currentPrice, prefix: '\$'),
               _buildCAPMMetric(
@@ -1384,6 +1397,12 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
             .reduce((a, b) => a + b) /
         closes.length;
     final stdDev = sqrt(variance);
+
+    // Y scale must always contain ±2σ lines AND all price data
+    final dataMin = closes.reduce((a, b) => a < b ? a : b);
+    final dataMax = closes.reduce((a, b) => a > b ? a : b);
+    final chartMinY = (mean - 2 * stdDev < dataMin ? mean - 2 * stdDev : dataMin) * 0.98;
+    final chartMaxY = (mean + 2 * stdDev > dataMax ? mean + 2 * stdDev : dataMax) * 1.02;
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -1556,6 +1575,8 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
                   show: true,
                   border: Border.all(color: const Color(0xFFE5E7EB)),
                 ),
+                minY: chartMinY,
+                maxY: chartMaxY,
                 lineBarsData: [
                   LineChartBarData(
                     spots: List.generate(
@@ -1599,16 +1620,15 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
     );
   }
 
-  Widget _buildPriceBarChart(StockAnalysis analysis, {String? title}) {
+  Widget _buildPriceBoxPlot(StockAnalysis analysis, {String? title}) {
     if (analysis.candles.isEmpty) return const SizedBox.shrink();
 
     final candles = analysis.candles;
     final bool byQuarter = _selectedDays >= 365;
 
-    // Aggregate candles into weekly or quarterly buckets (preserving order)
-    final List<_PriceBucket> buckets = [];
-    String? currentKey;
-    List<double> currentPrices = [];
+    // Aggregate closes into weekly or quarterly buckets (preserving order)
+    final Map<String, List<double>> bucketMap = {};
+    final List<String> bucketOrder = [];
 
     for (final candle in candles) {
       String key;
@@ -1620,64 +1640,52 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
             candle.date.subtract(Duration(days: candle.date.weekday - 1));
         key = DateFormat('MMM d').format(weekStart);
       }
-
-      if (key != currentKey) {
-        if (currentKey != null && currentPrices.isNotEmpty) {
-          final avg =
-              currentPrices.reduce((a, b) => a + b) / currentPrices.length;
-          buckets.add(_PriceBucket(currentKey!, avg));
-        }
-        currentKey = key;
-        currentPrices = [candle.close];
-      } else {
-        currentPrices.add(candle.close);
+      if (!bucketMap.containsKey(key)) {
+        bucketMap[key] = [];
+        bucketOrder.add(key);
       }
-    }
-    if (currentKey != null && currentPrices.isNotEmpty) {
-      buckets.add(_PriceBucket(
-          currentKey!, currentPrices.reduce((a, b) => a + b) / currentPrices.length));
+      bucketMap[key]!.add(candle.close);
     }
 
-    if (buckets.isEmpty) return const SizedBox.shrink();
+    // Compute 5-number summary per bucket
+    double percentile(List<double> sorted, double p) {
+      final idx = p * (sorted.length - 1);
+      final lo = idx.floor();
+      final hi = idx.ceil();
+      if (lo == hi) return sorted[lo];
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+    }
 
-    final minPrice =
-        buckets.map((b) => b.price).reduce((a, b) => a < b ? a : b);
-    final maxPrice =
-        buckets.map((b) => b.price).reduce((a, b) => a > b ? a : b);
-    final priceRange = maxPrice - minPrice;
-    final chartMinY = (minPrice - priceRange * 0.15).clamp(0.0, double.infinity);
-    final chartMaxY = maxPrice + priceRange * 0.1;
+    final List<_BoxPlotData> boxes = [];
+    double? prevMedian;
+    for (final key in bucketOrder) {
+      final prices = List<double>.from(bucketMap[key]!)..sort();
+      final med = percentile(prices, 0.5);
+      boxes.add(_BoxPlotData(
+        label: key,
+        min: prices.first,
+        q1: percentile(prices, 0.25),
+        median: med,
+        q3: percentile(prices, 0.75),
+        max: prices.last,
+        isUp: prevMedian == null || med >= prevMedian,
+      ));
+      prevMedian = med;
+    }
 
-    final double barWidth = buckets.length > 40
-        ? 4.0
-        : buckets.length > 20
-            ? 6.0
-            : 14.0;
-    final int labelInterval = buckets.length > 24
-        ? (buckets.length / 8).ceil()
-        : buckets.length > 12
+    if (boxes.isEmpty) return const SizedBox.shrink();
+
+    final allMin = boxes.map((b) => b.min).reduce((a, b) => a < b ? a : b);
+    final allMax = boxes.map((b) => b.max).reduce((a, b) => a > b ? a : b);
+    final range = allMax - allMin;
+    final chartMinY = (allMin - range * 0.1).clamp(0.0, double.infinity);
+    final chartMaxY = allMax + range * 0.1;
+
+    final int labelInterval = boxes.length > 24
+        ? (boxes.length / 8).ceil()
+        : boxes.length > 12
             ? 2
             : 1;
-
-    final barGroups = buckets.asMap().entries.map((entry) {
-      final idx = entry.key;
-      final price = entry.value.price;
-      final prevPrice = idx > 0 ? buckets[idx - 1].price : price;
-      final barColor =
-          price >= prevPrice ? const Color(0xFF10B981) : const Color(0xFFEF4444);
-      return BarChartGroupData(
-        x: idx,
-        barRods: [
-          BarChartRodData(
-            fromY: chartMinY,
-            toY: price,
-            color: barColor,
-            width: barWidth,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(2)),
-          ),
-        ],
-      );
-    }).toList();
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -1697,19 +1705,20 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
         children: [
           Row(
             children: [
-              Text(
-                title ??
-                    '${analysis.symbol} Avg Price by ${byQuarter ? 'Quarter' : 'Week'}',
-                style: GoogleFonts.inter(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: const Color(0xFF1F2937),
+              Flexible(
+                child: Text(
+                  title ??
+                      '${analysis.symbol} Price Distribution by ${byQuarter ? 'Quarter' : 'Week'}',
+                  style: GoogleFonts.inter(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFF1F2937),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
                   color: const Color(0xFFF0F4FF),
                   borderRadius: BorderRadius.circular(4),
@@ -1725,100 +1734,26 @@ class _AdvancedAnalyticsScreenState extends State<AdvancedAnalyticsScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
           SizedBox(
             height: 220,
-            child: BarChart(
-              BarChartData(
-                alignment: BarChartAlignment.spaceAround,
-                minY: chartMinY,
-                maxY: chartMaxY,
-                barGroups: barGroups,
-                gridData: FlGridData(
-                  show: true,
-                  drawVerticalLine: false,
-                  getDrawingHorizontalLine: (value) => FlLine(
-                    color: const Color(0xFFE5E7EB),
-                    strokeWidth: 1,
-                  ),
-                ),
-                borderData: FlBorderData(
-                  show: true,
-                  border: Border.all(color: const Color(0xFFE5E7EB)),
-                ),
-                titlesData: FlTitlesData(
-                  bottomTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 36,
-                      getTitlesWidget: (value, meta) {
-                        final idx = value.toInt();
-                        if (idx < 0 ||
-                            idx >= buckets.length ||
-                            idx % labelInterval != 0) {
-                          return const SizedBox.shrink();
-                        }
-                        return Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            buckets[idx].label,
-                            style: const TextStyle(
-                              fontSize: 9,
-                              color: Color(0xFF6B7280),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  leftTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 50,
-                      getTitlesWidget: (value, meta) {
-                        return Text(
-                          '\$${value.toStringAsFixed(0)}',
-                          style: const TextStyle(
-                            fontSize: 10,
-                            color: Color(0xFF6B7280),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  topTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  rightTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                ),
-                barTouchData: BarTouchData(
-                  touchTooltipData: BarTouchTooltipData(
-                    getTooltipColor: (group) => const Color(0xFF1F2937),
-                    getTooltipItem: (group, groupIndex, rod, rodIndex) {
-                      final bucket = buckets[group.x];
-                      return BarTooltipItem(
-                        '${bucket.label}\n\$${bucket.price.toStringAsFixed(2)}',
-                        GoogleFonts.inter(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      );
-                    },
-                  ),
-                ),
+            child: CustomPaint(
+              painter: _BoxPlotPainter(
+                boxes: boxes,
+                chartMinY: chartMinY,
+                chartMaxY: chartMaxY,
+                labelInterval: labelInterval,
               ),
+              size: Size.infinite,
             ),
           ),
           const SizedBox(height: 12),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _buildLegendItem('Price Up', const Color(0xFF10B981)),
+              _buildLegendItem('Median Up', const Color(0xFF10B981)),
               const SizedBox(width: 24),
-              _buildLegendItem('Price Down', const Color(0xFFEF4444)),
+              _buildLegendItem('Median Down', const Color(0xFFEF4444)),
             ],
           ),
         ],
@@ -2188,8 +2123,173 @@ class _CompareRow {
   _CompareRow(this.label, this.value1, this.value2);
 }
 
-class _PriceBucket {
+class _BoxPlotData {
   final String label;
-  final double price;
-  _PriceBucket(this.label, this.price);
+  final double min;
+  final double q1;
+  final double median;
+  final double q3;
+  final double max;
+  final bool isUp;
+
+  _BoxPlotData({
+    required this.label,
+    required this.min,
+    required this.q1,
+    required this.median,
+    required this.q3,
+    required this.max,
+    required this.isUp,
+  });
+}
+
+class _BoxPlotPainter extends CustomPainter {
+  final List<_BoxPlotData> boxes;
+  final double chartMinY;
+  final double chartMaxY;
+  final int labelInterval;
+
+  static const double leftMargin = 58.0;
+  static const double rightMargin = 8.0;
+  static const double topMargin = 8.0;
+  static const double bottomMargin = 38.0;
+
+  _BoxPlotPainter({
+    required this.boxes,
+    required this.chartMinY,
+    required this.chartMaxY,
+    required this.labelInterval,
+  });
+
+  double _toCanvasY(double value, double totalHeight) {
+    final chartHeight = totalHeight - topMargin - bottomMargin;
+    final ratio = (value - chartMinY) / (chartMaxY - chartMinY);
+    return topMargin + chartHeight * (1.0 - ratio);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final chartWidth = size.width - leftMargin - rightMargin;
+    final chartHeight = size.height - topMargin - bottomMargin;
+
+    // Clip to chart area for box drawing
+    canvas.save();
+
+    // Border
+    final borderPaint = Paint()
+      ..color = const Color(0xFFE5E7EB)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    canvas.drawRect(
+      Rect.fromLTWH(leftMargin, topMargin, chartWidth, chartHeight),
+      borderPaint,
+    );
+
+    // Horizontal grid lines + Y labels
+    const gridCount = 5;
+    final gridPaint = Paint()
+      ..color = const Color(0xFFE5E7EB)
+      ..strokeWidth = 1;
+
+    for (int i = 0; i <= gridCount; i++) {
+      final value = chartMinY + (chartMaxY - chartMinY) * i / gridCount;
+      final y = _toCanvasY(value, size.height);
+      canvas.drawLine(
+          Offset(leftMargin, y), Offset(leftMargin + chartWidth, y), gridPaint);
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '\$${value.toStringAsFixed(0)}',
+          style: const TextStyle(fontSize: 10, color: Color(0xFF6B7280)),
+        ),
+        textDirection: ui.TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(leftMargin - tp.width - 4, y - tp.height / 2));
+    }
+
+    // Clip drawing of boxes to chart area
+    canvas.clipRect(
+        Rect.fromLTWH(leftMargin, topMargin, chartWidth, chartHeight));
+
+    // Box plots
+    final slotWidth = chartWidth / boxes.length;
+    final rawBoxW = slotWidth * 0.55;
+    final boxW = rawBoxW.clamp(4.0, 20.0);
+
+    for (int i = 0; i < boxes.length; i++) {
+      final box = boxes[i];
+      final cx = leftMargin + slotWidth * i + slotWidth / 2;
+
+      final color =
+          box.isUp ? const Color(0xFF10B981) : const Color(0xFFEF4444);
+
+      final yMin = _toCanvasY(box.min, size.height);
+      final yQ1 = _toCanvasY(box.q1, size.height);
+      final yMed = _toCanvasY(box.median, size.height);
+      final yQ3 = _toCanvasY(box.q3, size.height);
+      final yMax = _toCanvasY(box.max, size.height);
+
+      final whiskerPaint = Paint()
+        ..color = color
+        ..strokeWidth = 1.5
+        ..style = PaintingStyle.stroke;
+      final boxFillPaint = Paint()
+        ..color = color.withValues(alpha: 0.18)
+        ..style = PaintingStyle.fill;
+      final boxBorderPaint = Paint()
+        ..color = color
+        ..strokeWidth = 1.5
+        ..style = PaintingStyle.stroke;
+      final medianPaint = Paint()
+        ..color = color
+        ..strokeWidth = 2.5
+        ..style = PaintingStyle.stroke;
+
+      // Lower whisker (Q1 → min)
+      canvas.drawLine(Offset(cx, yQ1), Offset(cx, yMin), whiskerPaint);
+      canvas.drawLine(Offset(cx - boxW / 4, yMin),
+          Offset(cx + boxW / 4, yMin), whiskerPaint);
+
+      // IQR box (Q3 top, Q1 bottom — canvas Y is inverted)
+      final boxRect =
+          Rect.fromLTRB(cx - boxW / 2, yQ3, cx + boxW / 2, yQ1);
+      canvas.drawRect(boxRect, boxFillPaint);
+      canvas.drawRect(boxRect, boxBorderPaint);
+
+      // Median line
+      canvas.drawLine(
+          Offset(cx - boxW / 2, yMed), Offset(cx + boxW / 2, yMed), medianPaint);
+
+      // Upper whisker (Q3 → max)
+      canvas.drawLine(Offset(cx, yQ3), Offset(cx, yMax), whiskerPaint);
+      canvas.drawLine(Offset(cx - boxW / 4, yMax),
+          Offset(cx + boxW / 4, yMax), whiskerPaint);
+    }
+
+    canvas.restore();
+
+    // X-axis labels (drawn after restore so they appear below clip area)
+    for (int i = 0; i < boxes.length; i++) {
+      if (i % labelInterval != 0) continue;
+      final cx = leftMargin + slotWidth * i + slotWidth / 2;
+      final tp = TextPainter(
+        text: TextSpan(
+          text: boxes[i].label,
+          style: const TextStyle(fontSize: 9, color: Color(0xFF6B7280)),
+        ),
+        textDirection: ui.TextDirection.ltr,
+      )..layout();
+      tp.paint(
+          canvas,
+          Offset(cx - tp.width / 2,
+              topMargin + chartHeight + 6));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _BoxPlotPainter old) =>
+      old.boxes != boxes ||
+      old.chartMinY != chartMinY ||
+      old.chartMaxY != chartMaxY ||
+      old.labelInterval != labelInterval;
 }
