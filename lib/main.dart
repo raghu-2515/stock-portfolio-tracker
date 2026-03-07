@@ -47,11 +47,17 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   int _selectedIndex = 0;
 
-  final List<Widget> _screens = [
-    const DashboardScreen(),
+  List<Widget> get _screens => [
+    DashboardScreen(onNavigateTo: _navigateTo),
     const UploadScreen(),
     const AdvancedAnalyticsScreen(),
   ];
+
+  void _navigateTo(int index) {
+    setState(() {
+      _selectedIndex = index;
+    });
+  }
 
   final List<String> _titles = [
     'Dashboard',
@@ -64,11 +70,7 @@ class _MainScreenState extends State<MainScreen> {
     return MainLayout(
       title: _titles[_selectedIndex],
       selectedIndex: _selectedIndex,
-      onNavigationChanged: (index) {
-        setState(() {
-          _selectedIndex = index;
-        });
-      },
+      onNavigationChanged: _navigateTo,
       child: _screens[_selectedIndex],
     );
   }

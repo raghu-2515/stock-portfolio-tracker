@@ -8,8 +8,13 @@ import '../services/api_service.dart';
 
 class PortfolioDetailScreen extends StatefulWidget {
   final Portfolio portfolio;
+  final Function(int)? onNavigateTo;
 
-  const PortfolioDetailScreen({super.key, required this.portfolio});
+  const PortfolioDetailScreen({
+    super.key,
+    required this.portfolio,
+    this.onNavigateTo,
+  });
 
   @override
   State<PortfolioDetailScreen> createState() => _PortfolioDetailScreenState();
@@ -129,6 +134,8 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            _buildNavLinks(),
+            const SizedBox(height: 16),
             _buildPortfolioSummary(),
             const SizedBox(height: 32),
             _buildPerformanceChart(),
@@ -136,6 +143,64 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
             _buildAllocationChart(),
             const SizedBox(height: 32),
             _buildHoldingsTable(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNavLinks() {
+    return Row(
+      children: [
+        _buildNavChip(
+          icon: Icons.dashboard_outlined,
+          label: 'Dashboard',
+          onTap: () {
+            Navigator.pop(context);
+            // Already returns to Dashboard (index 0) since that's where we came from
+          },
+        ),
+        const SizedBox(width: 10),
+        _buildNavChip(
+          icon: Icons.analytics_outlined,
+          label: 'Analytics',
+          onTap: () {
+            Navigator.pop(context);
+            widget.onNavigateTo?.call(2);
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNavChip({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0xFFE5E7EB)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: const Color(0xFF667EEA)),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: const Color(0xFF667EEA),
+              ),
+            ),
           ],
         ),
       ),
@@ -325,12 +390,26 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
         .map((entry) => FlSpot(entry.key.toDouble(), entry.value.value))
         .toList();
 
+    final minY = spots.map((s) => s.y).reduce((a, b) => a < b ? a : b) * 0.95;
+    final maxY = spots.map((s) => s.y).reduce((a, b) => a > b ? a : b) * 1.05;
+    final yInterval = _niceYInterval(maxY - minY);
+
+    // Show ~6 evenly spaced X labels
+    final xLabelEvery = filteredData.length > 12
+        ? (filteredData.length / 6).round()
+        : filteredData.length > 6
+            ? 2
+            : 1;
+
+    final useLongDateFormat =
+        _selectedTimeframe == '3Y' || _selectedTimeframe == '5Y';
+
     return LineChart(
       LineChartData(
         gridData: FlGridData(
           show: true,
           drawVerticalLine: false,
-          horizontalInterval: 1000,
+          horizontalInterval: yInterval,
           getDrawingHorizontalLine: (value) {
             return FlLine(color: const Color(0xFFE5E7EB), strokeWidth: 1);
           },
@@ -343,16 +422,19 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
             sideTitles: SideTitles(
               showTitles: true,
               reservedSize: 30,
-              interval: 1,
+              interval: xLabelEvery.toDouble(),
               getTitlesWidget: (double value, TitleMeta meta) {
-                if (value.toInt() < filteredData.length) {
-                  final date = filteredData[value.toInt()].date;
+                final idx = value.toInt();
+                if (idx < filteredData.length && idx % xLabelEvery == 0) {
+                  final date = filteredData[idx].date;
                   return SideTitleWidget(
                     meta: meta,
                     child: Text(
-                      DateFormat('MM/dd').format(date),
+                      useLongDateFormat
+                          ? DateFormat('MMM yy').format(date)
+                          : DateFormat('MM/dd').format(date),
                       style: GoogleFonts.inter(
-                        fontSize: 12,
+                        fontSize: 11,
                         color: const Color(0xFF6B7280),
                       ),
                     ),
@@ -365,25 +447,25 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
           leftTitles: AxisTitles(
             sideTitles: SideTitles(
               showTitles: true,
-              interval: 1000,
+              interval: yInterval,
               getTitlesWidget: (double value, TitleMeta meta) {
                 return Text(
-                  '\$${(value / 1000).toStringAsFixed(0)}K',
+                  _formatAxisValue(value),
                   style: GoogleFonts.inter(
-                    fontSize: 12,
+                    fontSize: 11,
                     color: const Color(0xFF6B7280),
                   ),
                 );
               },
-              reservedSize: 60,
+              reservedSize: 64,
             ),
           ),
         ),
         borderData: FlBorderData(show: false),
         minX: 0,
         maxX: (filteredData.length - 1).toDouble(),
-        minY: spots.map((spot) => spot.y).reduce((a, b) => a < b ? a : b) * 0.9,
-        maxY: spots.map((spot) => spot.y).reduce((a, b) => a > b ? a : b) * 1.1,
+        minY: minY,
+        maxY: maxY,
         lineBarsData: [
           LineChartBarData(
             spots: spots,
@@ -409,6 +491,24 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
         ],
       ),
     );
+  }
+
+  double _niceYInterval(double range) {
+    if (range <= 0) return 1000;
+    final raw = range / 5;
+    for (final step in [
+      100000.0, 50000.0, 20000.0, 10000.0,
+      5000.0, 2000.0, 1000.0, 500.0, 200.0, 100.0, 50.0
+    ]) {
+      if (raw >= step) return step;
+    }
+    return 10.0;
+  }
+
+  String _formatAxisValue(double value) {
+    if (value >= 1000000) return '\$${(value / 1000000).toStringAsFixed(1)}M';
+    if (value >= 1000) return '\$${(value / 1000).toStringAsFixed(0)}K';
+    return '\$${value.toStringAsFixed(0)}';
   }
 
   Widget _buildAllocationChart() {
@@ -673,7 +773,7 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
           Expanded(flex: 1, child: _buildSortableHeaderCell('Current Price', 'currentPrice')),
           Expanded(flex: 1, child: _buildSortableHeaderCell('Total Value', 'totalValue')),
           Expanded(flex: 1, child: _buildSortableHeaderCell('Hold Time', 'holdTime')),
-          Expanded(flex: 1, child: _buildSortableHeaderCell('CAGR', 'cagr')),
+          Expanded(flex: 1, child: _buildSortableHeaderCell('CAGR / G/L%', 'cagr')),
           Expanded(flex: 1, child: _buildSortableHeaderCell('Gain/Loss', 'gainLossPercent')),
         ],
       ),
@@ -795,16 +895,7 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
           ),
           Expanded(
             flex: 1,
-            child: Text(
-              holding.cagr != null 
-                  ? '${holding.cagr!.toStringAsFixed(1)}%'
-                  : 'N/A',
-              style: GoogleFonts.inter(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: _getCAGRColor(holding.cagr),
-              ),
-            ),
+            child: _buildCagrOrGainLoss(holding),
           ),
           Expanded(
             flex: 1,
@@ -890,19 +981,52 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
   }
 
   Color _getCAGRColor(double? cagr) {
-    if (cagr == null) return const Color(0xFF6B7280); // Gray for null values
+    if (cagr == null) return const Color(0xFF6B7280);
+    if (cagr >= 15.0) return const Color(0xFF10B981);
+    if (cagr >= 8.0) return const Color(0xFF059669);
+    if (cagr >= 0.0) return const Color(0xFF667EEA);
+    if (cagr >= -10.0) return const Color(0xFFF59E0B);
+    return const Color(0xFFEF4444);
+  }
 
-    if (cagr >= 15.0) {
-      return const Color(0xFF10B981); // Green for excellent CAGR (15%+)
-    } else if (cagr >= 8.0) {
-      return const Color(0xFF059669); // Darker green for good CAGR (8-15%)
-    } else if (cagr >= 0.0) {
-      return const Color(0xFF667EEA); // Blue for positive CAGR (0-8%)
-    } else if (cagr >= -10.0) {
-      return const Color(0xFFF59E0B); // Orange for moderate loss (0 to -10%)
-    } else {
-      return const Color(0xFFEF4444); // Red for significant loss (-10% or worse)
+  Widget _buildCagrOrGainLoss(StockHolding holding) {
+    final isUnderOneYear = holding.purchaseDate != null &&
+        DateTime.now().difference(holding.purchaseDate!).inDays < 365;
+
+    if (isUnderOneYear) {
+      final gl = holding.gainLossPercent;
+      final color =
+          gl >= 0 ? const Color(0xFF10B981) : const Color(0xFFEF4444);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${gl >= 0 ? '+' : ''}${gl.toStringAsFixed(1)}%',
+            style: GoogleFonts.inter(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+          Text(
+            'G/L%',
+            style: GoogleFonts.inter(
+              fontSize: 10,
+              color: const Color(0xFF9CA3AF),
+            ),
+          ),
+        ],
+      );
     }
+
+    return Text(
+      holding.cagr != null ? '${holding.cagr!.toStringAsFixed(1)}%' : 'N/A',
+      style: GoogleFonts.inter(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+        color: _getCAGRColor(holding.cagr),
+      ),
+    );
   }
 
   Widget _buildGroupingSelector() {
@@ -940,7 +1064,7 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
                     boxShadow: isSelected
                         ? [
                             BoxShadow(
-                              color: Colors.black.withOpacity(0.1),
+                              color: Colors.black.withValues(alpha: 0.1),
                               blurRadius: 2,
                               offset: const Offset(0, 1),
                             ),
@@ -1031,7 +1155,7 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF667EEA).withOpacity(0.1),
+                          color: const Color(0xFF667EEA).withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(

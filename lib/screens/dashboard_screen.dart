@@ -7,7 +7,9 @@ import '../models/portfolio.dart';
 import 'portfolio_detail_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  final Function(int)? onNavigateTo;
+
+  const DashboardScreen({super.key, this.onNavigateTo});
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -451,7 +453,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (context) => PortfolioDetailScreen(portfolio: portfolio),
+              builder: (context) => PortfolioDetailScreen(
+                portfolio: portfolio,
+                onNavigateTo: widget.onNavigateTo,
+              ),
             ),
           );
         },
