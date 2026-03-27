@@ -2,15 +2,16 @@
 
 ## Live URLs
 - **Frontend:** https://stock-portfolio-tracker-40279.web.app
-- **Backend API:** https://stock-portfolio-tracker-production-e6f2.up.railway.app
-- **API Docs:** https://stock-portfolio-tracker-production-e6f2.up.railway.app/docs
+- **Backend API:** https://stock-portfolio-backend-xdcglzotwq-uc.a.run.app
+- **API Docs:** https://stock-portfolio-backend-xdcglzotwq-uc.a.run.app/docs
 - **GitHub Repo:** https://github.com/raghu-2515/stock-portfolio-tracker
+- **Backend Hosting:** Google Cloud Run (project: stock-portfolio-backend, region: us-central1)
 
 ---
 
 ## When You Change Backend Code (Python/FastAPI)
 
-Railway auto-deploys on every push to GitHub. No manual Railway steps needed.
+Cloud Run requires a manual redeploy after backend changes.
 
 ```bash
 # 1. Stage your changes
@@ -19,13 +20,19 @@ git add .
 # 2. Commit with a message describing what changed
 git commit -m "describe your change here"
 
-# 3. Push to GitHub — Railway auto-deploys within ~2 minutes
+# 3. Push to GitHub
 git push
+
+# 4. Redeploy backend to Cloud Run (~2 minutes)
+gcloud run deploy stock-portfolio-backend \
+  --source ./backend \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --platform managed
 ```
 
 **To verify the deploy succeeded:**
-- Open the Railway dashboard → your project → Deployments tab
-- Or visit: https://stock-portfolio-tracker-production-e6f2.up.railway.app/health
+- Visit: https://stock-portfolio-backend-xdcglzotwq-uc.a.run.app/health
 
 ---
 
@@ -44,7 +51,7 @@ git commit -m "describe your change here"
 git push
 
 # 4. Build and deploy to Firebase (single command)
-./deploy.sh https://stock-portfolio-tracker-production-e6f2.up.railway.app
+./deploy.sh https://stock-portfolio-backend-xdcglzotwq-uc.a.run.app
 ```
 
 **To verify the deploy succeeded:**
@@ -60,11 +67,18 @@ git push
 git add .
 git commit -m "describe your change here"
 
-# 2. Push to GitHub (triggers Railway backend redeploy automatically)
+# 2. Push to GitHub
 git push
 
-# 3. Build and deploy frontend to Firebase
-./deploy.sh https://stock-portfolio-tracker-production-e6f2.up.railway.app
+# 3. Redeploy backend to Cloud Run
+gcloud run deploy stock-portfolio-backend \
+  --source ./backend \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --platform managed
+
+# 4. Build and deploy frontend to Firebase
+./deploy.sh https://stock-portfolio-backend-xdcglzotwq-uc.a.run.app
 ```
 
 ---
@@ -85,15 +99,22 @@ brew install gh
 
 # Log into GitHub (opens browser)
 gh auth login
+
+# Install Google Cloud SDK
+brew install --cask google-cloud-sdk
+
+# Log into Google Cloud (opens browser)
+gcloud auth login
+gcloud config set project stock-portfolio-backend
 ```
 
 ---
 
 ## Troubleshooting
 
-**Railway deploy failed:**
-- Go to railway.app → your project → Deployments → click failed deploy → read Build Logs
-- Fix the error, then: `git add . && git commit -m "fix" && git push`
+**Cloud Run deploy failed:**
+- Check logs: `gcloud run logs read stock-portfolio-backend --region us-central1`
+- Fix the error, then re-run the `gcloud run deploy` command above
 
 **Firebase deploy failed:**
 - Make sure you're logged in: `firebase login`
@@ -105,6 +126,6 @@ gh auth login
 - Firebase CDN can take 1-2 minutes to propagate
 
 **Backend not responding:**
-- Check health: https://stock-portfolio-tracker-production-e6f2.up.railway.app/health
-- Railway free tier may take ~10 seconds to wake up if idle
-- Check Railway dashboard for any crashed deployments
+- Check health: https://stock-portfolio-backend-xdcglzotwq-uc.a.run.app/health
+- Cloud Run scales to zero — first request after idle may take ~2-3 seconds
+- Check logs: `gcloud run logs read stock-portfolio-backend --region us-central1`
