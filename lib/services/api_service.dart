@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../models/portfolio.dart';
 import '../models/stock_analysis.dart';
+import '../models/earnings_calendar.dart';
 
 class ApiService {
   static const String baseUrl = String.fromEnvironment(
@@ -215,6 +216,26 @@ class ApiService {
       }
     } catch (e) {
       throw Exception('Error getting portfolio stocks: $e');
+    }
+  }
+
+  static Future<List<EarningsEvent>> getEarningsCalendar() async {
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/earnings-calendar'),
+        headers: {'Content-Type': 'application/json'},
+      );
+
+      if (response.statusCode == 200) {
+        List<dynamic> responseData = json.decode(response.body);
+        return responseData
+            .map((e) => EarningsEvent.fromJson(e as Map<String, dynamic>))
+            .toList();
+      } else {
+        throw Exception('Failed to get earnings calendar: ${response.statusCode}');
+      }
+    } catch (e) {
+      throw Exception('Error getting earnings calendar: $e');
     }
   }
 }

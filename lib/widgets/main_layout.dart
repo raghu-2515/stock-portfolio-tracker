@@ -133,6 +133,7 @@ class _MainLayoutState extends State<MainLayout> {
       {'icon': Icons.dashboard, 'title': 'Dashboard', 'index': 0},
       {'icon': Icons.upload_file, 'title': 'Upload Portfolio', 'index': 1},
       {'icon': Icons.pie_chart, 'title': 'Analytics', 'index': 2},
+      {'icon': Icons.event_note, 'title': 'Earnings Calendar', 'index': 3},
     ];
 
     return ListView.builder(

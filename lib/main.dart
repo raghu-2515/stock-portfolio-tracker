@@ -6,6 +6,7 @@ import 'widgets/main_layout.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/upload_screen.dart';
 import 'screens/advanced_analytics_screen.dart';
+import 'screens/earnings_calendar_screen.dart';
 
 void main() {
   runApp(const StockPortfolioTrackerApp());
@@ -51,6 +52,7 @@ class _MainScreenState extends State<MainScreen> {
     DashboardScreen(onNavigateTo: _navigateTo),
     const UploadScreen(),
     const AdvancedAnalyticsScreen(),
+    const EarningsCalendarScreen(),
   ];
 
   void _navigateTo(int index) {
@@ -63,6 +65,7 @@ class _MainScreenState extends State<MainScreen> {
     'Dashboard',
     'Upload Portfolio',
     'Analytics',
+    'Earnings Calendar',
   ];
 
   @override

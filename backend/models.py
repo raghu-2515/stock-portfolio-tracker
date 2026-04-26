@@ -127,3 +127,11 @@ class PerformanceMetrics(BaseModel):
     priceRange: str
     dataPoints: int
     dateRange: str
+
+class EarningsEvent(BaseModel):
+    symbol: str
+    stockName: str
+    earningsDate: str
+    earningsDateEnd: Optional[str] = None
+    epsEstimate: Optional[float] = None
+    revenueEstimate: Optional[float] = None

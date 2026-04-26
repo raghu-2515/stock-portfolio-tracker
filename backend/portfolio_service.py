@@ -2,6 +2,7 @@ import pandas as pd
 import yfinance as yf
 from typing import List, Dict, Any
 from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from models import Portfolio, StockHolding, HistoricalDataPoint
 import logging
 import time
@@ -22,54 +23,78 @@ class PortfolioService:
             # Clear existing portfolios to replace with new data
             self.portfolios.clear()
             logger.info("Cleared existing portfolios for new upload")
-            
+
             df = pd.read_excel(file_path)
-            
+
+            # Coerce key columns to their expected types so numeric-looking names work
+            if 'Portfolio Name' in df.columns:
+                df['Portfolio Name'] = df['Portfolio Name'].astype(str).str.strip()
+            if 'Stock Symbol' in df.columns:
+                df['Stock Symbol'] = df['Stock Symbol'].astype(str).str.strip().str.upper()
+
             required_columns = ['Portfolio Name', 'Stock Symbol', 'Quantity', 'Average Cost']
             optional_columns = ['Purchase Date']
-            
+
             missing_columns = [col for col in required_columns if col not in df.columns]
-            
+
             if missing_columns:
                 raise ValueError(f"Missing required columns: {', '.join(missing_columns)}")
-            
+
             # Check for optional columns and warn if missing
             missing_optional = [col for col in optional_columns if col not in df.columns]
             if missing_optional:
                 logger.warning(f"Optional columns missing (will use defaults): {', '.join(missing_optional)}")
-            
-            portfolios = []
+
+            # Step 1: Consolidate all holdings across all portfolios first
             grouped = df.groupby('Portfolio Name')
-            
+            all_consolidated = {}
             for portfolio_name, group in grouped:
-                # First, consolidate transactions by symbol using weighted average
-                consolidated_holdings = self._consolidate_holdings(group)
+                all_consolidated[portfolio_name] = self._consolidate_holdings(group)
+
+            # Step 2: Collect all unique symbols across all portfolios
+            all_symbols = list({
+                symbol
+                for holdings in all_consolidated.values()
+                for symbol in holdings
+            })
+            logger.info(f"Batch fetching data for {len(all_symbols)} unique symbols: {all_symbols}")
+
+            # Step 3: Batch fetch current prices (1 API call instead of N)
+            current_prices = self._batch_fetch_prices(all_symbols)
+
+            # Step 4: Batch fetch stock info in parallel (N parallel calls instead of N sequential)
+            stock_infos = self._batch_fetch_stock_info(all_symbols)
+
+            # Step 5: Batch fetch historical data (1 API call instead of N)
+            stock_histories = self._batch_fetch_historical_data(all_symbols)
+
+            # Step 6: Build portfolios from pre-fetched data
+            portfolios = []
+            for portfolio_name, consolidated_holdings in all_consolidated.items():
                 holdings = []
-                
+
                 for symbol, holding_data in consolidated_holdings.items():
                     try:
-                        current_price = self._get_current_price(symbol)
-                        stock_info = self._get_stock_info(symbol)
-                        
+                        current_price = current_prices.get(symbol)
                         if current_price is None:
                             logger.warning(f"Could not fetch price for {symbol}, using weighted average cost")
                             current_price = holding_data['weighted_avg_cost']
-                        
+
+                        stock_info = stock_infos.get(symbol, {})
+
                         total_value = holding_data['total_quantity'] * current_price
                         total_cost = holding_data['total_quantity'] * holding_data['weighted_avg_cost']
                         gain_loss = total_value - total_cost
                         gain_loss_percent = (gain_loss / total_cost) * 100 if total_cost != 0 else 0
-                        
-                        # Use stock info from yfinance (stock name no longer required from Excel)
+
                         stock_name = stock_info.get('longName') or symbol
-                        beta = stock_info.get('beta', 1.0)  # Default beta to 1.0 if not available
-                        logger.info(f"Fetched beta for {symbol}: {beta} (raw: {stock_info.get('beta')})")
-                        
-                        # Calculate CAGR and hold time using earliest purchase date
+                        beta = stock_info.get('beta', 1.0)
+                        logger.info(f"Beta for {symbol}: {beta}")
+
                         purchase_date = holding_data['earliest_purchase_date']
                         cagr = self._calculate_cagr(holding_data['weighted_avg_cost'], current_price, purchase_date) if purchase_date else None
                         hold_time = self._calculate_hold_time(purchase_date) if purchase_date else "Unknown"
-                        
+
                         holding = StockHolding(
                             symbol=symbol,
                             stockName=stock_name,
@@ -87,22 +112,20 @@ class PortfolioService:
                             beta=beta
                         )
                         holdings.append(holding)
-                        
+
                     except Exception as e:
                         logger.error(f"Error processing consolidated holding for {symbol}: {e}")
                         continue
-                
+
                 if holdings:
                     total_value = sum(holding.totalValue for holding in holdings)
                     total_gain_loss = sum(holding.gainLoss for holding in holdings)
                     total_cost = total_value - total_gain_loss
                     percentage_change = (total_gain_loss / total_cost) * 100 if total_cost != 0 else 0
-                    
-                    # Calculate weighted beta based on purchase cost (total_cost for each holding)
+
                     weighted_beta = self._calculate_weighted_beta(holdings, total_cost)
-                    
-                    historical_data = self._generate_historical_data(holdings)
-                    
+                    historical_data = self._compute_portfolio_history(holdings, stock_histories)
+
                     portfolio = Portfolio(
                         portfolioName=portfolio_name,
                         holdings=holdings,
@@ -114,12 +137,147 @@ class PortfolioService:
                     )
                     portfolios.append(portfolio)
                     self.portfolios[portfolio_name] = portfolio
-            
+
             return portfolios
-            
+
         except Exception as e:
             logger.error(f"Error processing Excel file: {e}")
             raise
+
+    def _batch_fetch_prices(self, symbols: List[str]) -> Dict[str, float]:
+        """Fetch current prices for all symbols in one yf.download() call instead of N calls."""
+        if not symbols:
+            return {}
+        try:
+            data = yf.download(symbols, period='2d', auto_adjust=True, progress=False)
+            prices = {}
+            if data.empty:
+                return prices
+
+            if len(symbols) == 1:
+                close = data.get('Close')
+                if close is not None:
+                    last = close.dropna()
+                    if not last.empty:
+                        prices[symbols[0]] = float(last.iloc[-1])
+            else:
+                close = data.get('Close')
+                if close is not None and isinstance(close, pd.DataFrame):
+                    for symbol in symbols:
+                        if symbol in close.columns:
+                            series = close[symbol].dropna()
+                            if not series.empty:
+                                prices[symbol] = float(series.iloc[-1])
+
+            logger.info(f"Batch fetched prices for {len(prices)}/{len(symbols)} symbols")
+            return prices
+        except Exception as e:
+            logger.error(f"Error batch fetching prices: {e}")
+            return {}
+
+    def _batch_fetch_stock_info(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Fetch ticker.info for all symbols in parallel using a thread pool."""
+        if not symbols:
+            return {}
+
+        results = {}
+
+        def fetch_one(symbol: str) -> tuple:
+            try:
+                info = yf.Ticker(symbol).info
+                return symbol, {
+                    'longName': info.get('longName'),
+                    'shortName': info.get('shortName'),
+                    'sector': info.get('sector'),
+                    'industry': info.get('industry'),
+                    'beta': info.get('beta'),
+                }
+            except Exception as e:
+                logger.warning(f"Could not fetch info for {symbol}: {e}")
+                return symbol, {'longName': symbol, 'sector': None, 'industry': None, 'beta': None}
+
+        with ThreadPoolExecutor(max_workers=min(10, len(symbols))) as executor:
+            futures = {executor.submit(fetch_one, s): s for s in symbols}
+            for future in as_completed(futures):
+                symbol, info = future.result()
+                results[symbol] = info
+
+        logger.info(f"Batch fetched stock info for {len(results)}/{len(symbols)} symbols")
+        return results
+
+    def _batch_fetch_historical_data(self, symbols: List[str]) -> Dict[str, Any]:
+        """Fetch 5-year weekly history for all symbols in one yf.download() call."""
+        if not symbols:
+            return {}
+        try:
+            end_date = datetime.now()
+            start_date = end_date - timedelta(days=365 * 5)
+            data = yf.download(
+                symbols, start=start_date, end=end_date,
+                interval='1wk', auto_adjust=True, progress=False
+            )
+            stock_histories = {}
+            if data.empty:
+                return stock_histories
+
+            if len(symbols) == 1:
+                close = data.get('Close')
+                if close is not None and not close.empty:
+                    stock_histories[symbols[0]] = close
+            else:
+                close = data.get('Close')
+                if close is not None and isinstance(close, pd.DataFrame):
+                    for symbol in symbols:
+                        if symbol in close.columns:
+                            series = close[symbol].dropna()
+                            if not series.empty:
+                                stock_histories[symbol] = series
+
+            logger.info(f"Batch fetched historical data for {len(stock_histories)}/{len(symbols)} symbols")
+            return stock_histories
+        except Exception as e:
+            logger.error(f"Error batch fetching historical data: {e}")
+            return {}
+
+    def _compute_portfolio_history(
+        self, holdings: List[StockHolding], stock_histories: Dict[str, Any]
+    ) -> List[HistoricalDataPoint]:
+        """Compute portfolio value over time from pre-fetched stock history data."""
+        try:
+            relevant = {h.symbol: stock_histories[h.symbol] for h in holdings if h.symbol in stock_histories}
+            if not relevant:
+                return []
+
+            all_dates = None
+            for series in relevant.values():
+                dates = set(series.index)
+                all_dates = dates if all_dates is None else all_dates.intersection(dates)
+
+            if not all_dates:
+                return []
+
+            historical_data = []
+            for date in sorted(all_dates):
+                total_value = 0.0
+                valid = True
+                for holding in holdings:
+                    if holding.symbol in relevant:
+                        try:
+                            total_value += holding.quantity * float(relevant[holding.symbol].loc[date])
+                        except (KeyError, ValueError):
+                            valid = False
+                            break
+                    else:
+                        valid = False
+                        break
+                if valid and total_value > 0:
+                    historical_data.append(HistoricalDataPoint(date=date, value=total_value))
+
+            logger.info(f"Generated {len(historical_data)} historical data points")
+            return historical_data
+        except Exception as e:
+            logger.error(f"Error computing portfolio history: {e}")
+            return []
     
     def _consolidate_holdings(self, group: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
         """
@@ -357,80 +515,6 @@ class PortfolioService:
                 return f"{months}m"
         else:
             return f"{diff.days}d"
-    
-    def _generate_historical_data(self, holdings: List[StockHolding]) -> List[HistoricalDataPoint]:
-        """Generate 5-year weekly historical portfolio data"""
-        try:
-            end_date = datetime.now()
-            start_date = end_date - timedelta(days=365*5)  # 5 years back
-            
-            logger.info(f"Generating historical data from {start_date.date()} to {end_date.date()}")
-            
-            # Get historical data for all stocks in parallel
-            stock_histories = {}
-            for holding in holdings:
-                try:
-                    ticker = yf.Ticker(holding.symbol)
-                    # Fetch 5 years of weekly data
-                    hist = ticker.history(start=start_date, end=end_date, interval="1wk")
-                    if not hist.empty:
-                        stock_histories[holding.symbol] = hist['Close']
-                        logger.info(f"Fetched {len(hist)} weeks of data for {holding.symbol}")
-                    else:
-                        logger.warning(f"No historical data found for {holding.symbol}")
-                except Exception as e:
-                    logger.error(f"Error fetching historical data for {holding.symbol}: {e}")
-            
-            if not stock_histories:
-                logger.warning("No historical data available for any holdings")
-                return []
-            
-            # Find common dates across all stocks
-            all_dates = None
-            for symbol, hist in stock_histories.items():
-                if all_dates is None:
-                    all_dates = set(hist.index)
-                else:
-                    all_dates = all_dates.intersection(set(hist.index))
-            
-            if not all_dates:
-                logger.warning("No common dates found across all stocks")
-                return []
-            
-            # Calculate portfolio value for each date
-            historical_data = []
-            sorted_dates = sorted(all_dates)
-            
-            for date in sorted_dates:
-                total_value = 0
-                valid_date = True
-                
-                for holding in holdings:
-                    if holding.symbol in stock_histories:
-                        try:
-                            price = float(stock_histories[holding.symbol].loc[date])
-                            total_value += holding.quantity * price
-                        except (KeyError, ValueError) as e:
-                            # Skip this date if we can't get price for any stock
-                            valid_date = False
-                            break
-                    else:
-                        # If we don't have historical data for this stock, skip the date
-                        valid_date = False
-                        break
-                
-                if valid_date and total_value > 0:
-                    historical_data.append(HistoricalDataPoint(
-                        date=date,
-                        value=total_value
-                    ))
-            
-            logger.info(f"Generated {len(historical_data)} historical data points")
-            return historical_data
-            
-        except Exception as e:
-            logger.error(f"Error generating historical data: {e}")
-            return []
     
     def get_portfolio(self, portfolio_name: str, sort_by: str = "symbol", sort_order: str = "asc") -> Portfolio:
         if portfolio_name not in self.portfolios:
@@ -837,3 +921,76 @@ class PortfolioService:
                 stocks.add((holding.symbol, holding.stockName))
 
         return [{"symbol": symbol, "name": name} for symbol, name in sorted(stocks)]
+
+    def get_earnings_calendar(self) -> List[Dict]:
+        """Get earnings calendar for all unique portfolio stocks, current + next 2 weeks"""
+        all_stocks = self.get_all_portfolio_stocks()
+        today = datetime.now().date()
+        end_date = today + timedelta(days=21)
+
+        earnings_events = []
+
+        for stock in all_stocks:
+            symbol = stock['symbol']
+            try:
+                ticker = yf.Ticker(symbol)
+                calendar = ticker.calendar
+
+                if calendar is None:
+                    continue
+
+                # calendar may be a dict or a DataFrame depending on yfinance version
+                if hasattr(calendar, 'to_dict'):
+                    cal_dict = {k: v[0] if hasattr(v, '__getitem__') else v
+                                for k, v in calendar.to_dict().items()}
+                else:
+                    cal_dict = calendar
+
+                raw_dates = cal_dict.get('Earnings Date', [])
+                if not isinstance(raw_dates, list):
+                    raw_dates = [raw_dates]
+
+                eps_estimate = None
+                revenue_estimate = None
+                try:
+                    raw_eps = cal_dict.get('Earnings Average') or cal_dict.get('EPS Estimate')
+                    raw_rev = cal_dict.get('Revenue Average') or cal_dict.get('Revenue Estimate')
+                    if raw_eps is not None:
+                        eps_estimate = float(raw_eps)
+                    if raw_rev is not None:
+                        revenue_estimate = float(raw_rev)
+                except (TypeError, ValueError):
+                    pass
+
+                valid_dates = []
+                for d in raw_dates:
+                    if d is None:
+                        continue
+                    if hasattr(d, 'date'):
+                        d = d.date()
+                    elif isinstance(d, str):
+                        try:
+                            d = datetime.strptime(d, '%Y-%m-%d').date()
+                        except ValueError:
+                            continue
+                    if today <= d <= end_date:
+                        valid_dates.append(d)
+
+                if valid_dates:
+                    valid_dates.sort()
+                    date_start = valid_dates[0]
+                    date_end = valid_dates[-1] if len(valid_dates) > 1 and valid_dates[-1] != date_start else None
+
+                    earnings_events.append({
+                        'symbol': symbol,
+                        'stockName': stock['name'],
+                        'earningsDate': date_start.isoformat(),
+                        'earningsDateEnd': date_end.isoformat() if date_end else None,
+                        'epsEstimate': eps_estimate,
+                        'revenueEstimate': revenue_estimate,
+                    })
+
+            except Exception as e:
+                logger.warning(f"Could not fetch earnings calendar for {symbol}: {e}")
+
+        return sorted(earnings_events, key=lambda x: x['earningsDate'])

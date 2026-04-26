@@ -8,7 +8,7 @@ import logging
 
 from models import (Portfolio, UploadResponse, StockQuote, StockAnalysis,
                     CompanyProfile, StockQuoteDetailed, PriceTarget,
-                    RecommendationTrend, BasicFinancials)
+                    RecommendationTrend, BasicFinancials, EarningsEvent)
 from portfolio_service import PortfolioService
 
 logging.basicConfig(level=logging.INFO)
@@ -173,6 +173,19 @@ async def get_portfolio_stocks():
         raise HTTPException(
             status_code=500,
             detail=f"Error fetching portfolio stocks: {str(e)}"
+        )
+
+@app.get("/earnings-calendar", response_model=List[EarningsEvent])
+async def get_earnings_calendar():
+    """Get earnings calendar for all portfolio stocks for the current + next 2 weeks"""
+    try:
+        events = portfolio_service.get_earnings_calendar()
+        return events
+    except Exception as e:
+        logger.error(f"Error fetching earnings calendar: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error fetching earnings calendar: {str(e)}"
         )
 
 @app.get("/health")
