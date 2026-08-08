@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../models/portfolio.dart';
 import '../models/stock_holding.dart';
 import '../services/api_service.dart';
+import '../widgets/box_plot_chart.dart';
 
 class PortfolioDetailScreen extends StatefulWidget {
   final Portfolio portfolio;
@@ -254,6 +255,20 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
                   ),
                 ),
                 Expanded(
+                  child: _buildChangeSummaryItem(
+                    'Today',
+                    currentPortfolio.dailyChange,
+                    currentPortfolio.dailyChangePercent,
+                  ),
+                ),
+                Expanded(
+                  child: _buildChangeSummaryItem(
+                    'YTD',
+                    currentPortfolio.ytdChange,
+                    currentPortfolio.ytdChangePercent,
+                  ),
+                ),
+                Expanded(
                   child: _buildSummaryItem(
                     'Holdings Count',
                     currentPortfolio.holdings.length.toString(),
@@ -292,6 +307,44 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
     );
   }
 
+  Widget _buildChangeSummaryItem(String title, double? change, double? percent) {
+    if (change == null || percent == null) {
+      return _buildSummaryItem(title, '—', const Color(0xFF6B7280));
+    }
+    final color =
+        change >= 0 ? const Color(0xFF10B981) : const Color(0xFFEF4444);
+    final sign = change >= 0 ? '+' : '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: GoogleFonts.inter(
+            fontSize: 14,
+            color: const Color(0xFF6B7280),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '$sign${_formatCurrency(change)}',
+          style: GoogleFonts.inter(
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+            color: color,
+          ),
+        ),
+        Text(
+          '($sign${percent.toStringAsFixed(2)}%)',
+          style: GoogleFonts.inter(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildPerformanceChart() {
     return Card(
       elevation: 0,
@@ -317,15 +370,165 @@ class _PortfolioDetailScreenState extends State<PortfolioDetailScreen> {
               ],
             ),
             const SizedBox(height: 20),
-            SizedBox(
-              height: 300,
-              child: currentPortfolio.historicalData.isNotEmpty
-                  ? _buildLineChart()
-                  : _buildNoDataMessage('No historical data available'),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth > 900;
+                final lineChart = SizedBox(
+                  height: 300,
+                  child: currentPortfolio.historicalData.isNotEmpty
+                      ? _buildLineChart()
+                      : _buildNoDataMessage('No historical data available'),
+                );
+                final boxPlot = _buildDailyChangeBoxPlot();
+
+                if (isWide) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 3, child: lineChart),
+                      const SizedBox(width: 24),
+                      Expanded(flex: 2, child: boxPlot),
+                    ],
+                  );
+                }
+                return Column(
+                  children: [
+                    lineChart,
+                    const SizedBox(height: 24),
+                    boxPlot,
+                  ],
+                );
+              },
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildDailyChangeBoxPlot() {
+    final filteredData = _getFilteredHistoricalData();
+    if (filteredData.length < 2) {
+      return SizedBox(
+        height: 300,
+        child: _buildNoDataMessage('Not enough data'),
+      );
+    }
+
+    final byWeek = _selectedTimeframe == 'YTD';
+
+    // Bucket day-over-day value changes by week (YTD) or quarter (1Y/3Y/5Y)
+    final Map<String, List<double>> bucketMap = {};
+    final List<String> bucketOrder = [];
+    for (int i = 1; i < filteredData.length; i++) {
+      final change = filteredData[i].value - filteredData[i - 1].value;
+      final date = filteredData[i].date;
+      String key;
+      if (byWeek) {
+        final weekStart = date.subtract(Duration(days: date.weekday - 1));
+        key = DateFormat('MMM d').format(weekStart);
+      } else {
+        final q = ((date.month - 1) ~/ 3) + 1;
+        key = "Q$q '${date.year.toString().substring(2)}";
+      }
+      if (!bucketMap.containsKey(key)) {
+        bucketMap[key] = [];
+        bucketOrder.add(key);
+      }
+      bucketMap[key]!.add(change);
+    }
+
+    double percentile(List<double> sorted, double p) {
+      final idx = p * (sorted.length - 1);
+      final lo = idx.floor();
+      final hi = idx.ceil();
+      if (lo == hi) return sorted[lo];
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+    }
+
+    final List<BoxPlotData> boxes = [];
+    for (final key in bucketOrder) {
+      final changes = List<double>.from(bucketMap[key]!)..sort();
+      final med = percentile(changes, 0.5);
+      boxes.add(BoxPlotData(
+        label: key,
+        min: changes.first,
+        q1: percentile(changes, 0.25),
+        median: med,
+        q3: percentile(changes, 0.75),
+        max: changes.last,
+        isUp: med >= 0,
+      ));
+    }
+
+    final allMin = boxes.map((b) => b.min).reduce((a, b) => a < b ? a : b);
+    final allMax = boxes.map((b) => b.max).reduce((a, b) => a > b ? a : b);
+    final range = allMax - allMin;
+    final chartMinY = allMin - range * 0.1;
+    final chartMaxY = allMax + range * 0.1;
+
+    final int labelInterval = boxes.length > 24
+        ? (boxes.length / 8).ceil()
+        : boxes.length > 12
+            ? 2
+            : 1;
+
+    String formatChangeLabel(double v) {
+      final sign = v < 0 ? '-' : '';
+      final abs = v.abs();
+      if (abs >= 1000) return '$sign\$${(abs / 1000).toStringAsFixed(1)}K';
+      return '$sign\$${abs.toStringAsFixed(0)}';
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Flexible(
+              child: Text(
+                'Daily Value Changes',
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF1F2937),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0F4FF),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(
+                byWeek ? 'Weekly' : 'Quarterly',
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  color: const Color(0xFF667EEA),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 264,
+          child: CustomPaint(
+            painter: BoxPlotPainter(
+              boxes: boxes,
+              chartMinY: chartMinY,
+              chartMaxY: chartMaxY,
+              labelInterval: labelInterval,
+              formatYLabel: formatChangeLabel,
+              showMedianLine: true,
+            ),
+            size: Size.infinite,
+          ),
+        ),
+      ],
     );
   }
 

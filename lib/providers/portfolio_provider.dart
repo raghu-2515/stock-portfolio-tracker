@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import '../models/portfolio.dart';
 import '../services/api_service.dart';
+import '../services/portfolio_storage_service.dart';
 
 class PortfolioProvider with ChangeNotifier {
   List<Portfolio> _portfolios = [];
@@ -34,6 +35,7 @@ class PortfolioProvider with ChangeNotifier {
 
     try {
       _portfolios = await ApiService.uploadPortfolioFile(fileBytes, fileName);
+      await PortfolioStorageService.saveFile(fileBytes, fileName);
       notifyListeners();
     } catch (e) {
       setError(e.toString());
@@ -48,6 +50,15 @@ class PortfolioProvider with ChangeNotifier {
 
     try {
       _portfolios = await ApiService.getAllPortfolios();
+      if (_portfolios.isEmpty) {
+        // Backend restarted and lost its in-memory data; restore from the
+        // Excel file saved in the browser on the last upload.
+        final saved = await PortfolioStorageService.getSavedFile();
+        if (saved != null) {
+          _portfolios =
+              await ApiService.uploadPortfolioFile(saved.bytes, saved.fileName);
+        }
+      }
       notifyListeners();
     } catch (e) {
       setError(e.toString());
@@ -81,5 +92,19 @@ class PortfolioProvider with ChangeNotifier {
 
   double get totalGainLoss {
     return _portfolios.fold(0.0, (sum, portfolio) => sum + portfolio.totalGainLoss);
+  }
+
+  double? get totalDailyChange {
+    final values =
+        _portfolios.map((p) => p.dailyChange).whereType<double>().toList();
+    if (values.isEmpty) return null;
+    return values.fold(0.0, (sum, v) => sum! + v);
+  }
+
+  double? get totalYtdChange {
+    final values =
+        _portfolios.map((p) => p.ytdChange).whereType<double>().toList();
+    if (values.isEmpty) return null;
+    return values.fold(0.0, (sum, v) => sum! + v);
   }
 }

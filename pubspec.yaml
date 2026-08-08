@@ -56,6 +56,9 @@ dependencies:
   # Data parsing
   intl: ^0.18.1
 
+  # Local persistence (browser localStorage on web)
+  shared_preferences: ^2.2.2
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -8,6 +8,10 @@ class Portfolio {
   final double percentageChange;
   final double? weightedBeta;
   final List<HistoricalDataPoint> historicalData;
+  final double? dailyChange;
+  final double? dailyChangePercent;
+  final double? ytdChange;
+  final double? ytdChangePercent;
 
   Portfolio({
     required this.portfolioName,
@@ -17,6 +21,10 @@ class Portfolio {
     required this.percentageChange,
     this.weightedBeta,
     this.historicalData = const [],
+    this.dailyChange,
+    this.dailyChangePercent,
+    this.ytdChange,
+    this.ytdChangePercent,
   });
 
   factory Portfolio.fromJson(Map<String, dynamic> json) {
@@ -34,6 +42,10 @@ class Portfolio {
               ?.map((data) => HistoricalDataPoint.fromJson(data))
               .toList() ??
           [],
+      dailyChange: json['dailyChange']?.toDouble(),
+      dailyChangePercent: json['dailyChangePercent']?.toDouble(),
+      ytdChange: json['ytdChange']?.toDouble(),
+      ytdChangePercent: json['ytdChangePercent']?.toDouble(),
     );
   }
 
@@ -46,6 +58,10 @@ class Portfolio {
       'percentageChange': percentageChange,
       'weightedBeta': weightedBeta,
       'historicalData': historicalData.map((data) => data.toJson()).toList(),
+      'dailyChange': dailyChange,
+      'dailyChangePercent': dailyChangePercent,
+      'ytdChange': ytdChange,
+      'ytdChangePercent': ytdChangePercent,
     };
   }
 }

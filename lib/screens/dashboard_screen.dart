@@ -106,6 +106,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final gainLossPercent = totalValue > 0
         ? (totalGainLoss / (totalValue - totalGainLoss)) * 100
         : 0.0;
+    final dailyChange = provider.totalDailyChange;
+    final ytdChange = provider.totalYtdChange;
+    final dailyPercent = _percentFromChange(dailyChange, totalValue);
+    final ytdPercent = _percentFromChange(ytdChange, totalValue);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -128,6 +132,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         Icons.account_balance_wallet,
                         const Color(0xFF10B981),
                         const Color(0xFFECFDF5),
+                      ),
+                      const SizedBox(height: 24),
+                      _buildSummarySection(
+                        'Today',
+                        _formatChangeText(dailyChange, dailyPercent),
+                        (dailyChange ?? 0) >= 0
+                            ? Icons.trending_up
+                            : Icons.trending_down,
+                        (dailyChange ?? 0) >= 0
+                            ? const Color(0xFF10B981)
+                            : const Color(0xFFEF4444),
+                        (dailyChange ?? 0) >= 0
+                            ? const Color(0xFFECFDF5)
+                            : const Color(0xFFFEF2F2),
+                      ),
+                      const SizedBox(height: 24),
+                      _buildSummarySection(
+                        'YTD',
+                        _formatChangeText(ytdChange, ytdPercent),
+                        (ytdChange ?? 0) >= 0
+                            ? Icons.trending_up
+                            : Icons.trending_down,
+                        (ytdChange ?? 0) >= 0
+                            ? const Color(0xFF10B981)
+                            : const Color(0xFFEF4444),
+                        (ytdChange ?? 0) >= 0
+                            ? const Color(0xFFECFDF5)
+                            : const Color(0xFFFEF2F2),
                       ),
                       const SizedBox(height: 24),
                       _buildSummarySection(
@@ -198,6 +230,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 color: const Color(0xFF1F2937),
                               ),
                               overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: _buildChangeStat(
+                                    'Today',
+                                    dailyChange,
+                                    dailyPercent,
+                                    isLargeScreen: true,
+                                    isMediumScreen: true,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _buildChangeStat(
+                                    'YTD',
+                                    ytdChange,
+                                    ytdPercent,
+                                    isLargeScreen: true,
+                                    isMediumScreen: true,
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -404,16 +461,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
         if (screenWidth > 1200) {
           crossAxisCount = 4;
-          childAspectRatio = 1.3;
+          childAspectRatio = 0.95;
         } else if (screenWidth > 900) {
           crossAxisCount = 3;
-          childAspectRatio = 1.2;
+          childAspectRatio = 0.9;
         } else if (screenWidth > 600) {
           crossAxisCount = 2;
-          childAspectRatio = 1.1;
+          childAspectRatio = 0.85;
         } else {
           crossAxisCount = 1;
-          childAspectRatio = 1.4;
+          childAspectRatio = 1.1;
         }
 
         return GridView.builder(
@@ -532,6 +589,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
               SizedBox(height: isLargeScreen ? 12 : (isMediumScreen ? 10 : 8)),
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _buildChangeStat(
+                      'Today',
+                      portfolio.dailyChange,
+                      portfolio.dailyChangePercent,
+                      isLargeScreen: isLargeScreen,
+                      isMediumScreen: isMediumScreen,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _buildChangeStat(
+                      'YTD',
+                      portfolio.ytdChange,
+                      portfolio.ytdChangePercent,
+                      isLargeScreen: isLargeScreen,
+                      isMediumScreen: isMediumScreen,
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: isLargeScreen ? 12 : (isMediumScreen ? 10 : 8)),
+              Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -631,6 +713,82 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  double? _percentFromChange(double? change, double totalValue) {
+    if (change == null) return null;
+    final base = totalValue - change;
+    if (base == 0) return null;
+    return (change / base) * 100;
+  }
+
+  String _formatChangeText(double? change, double? percent) {
+    if (change == null || percent == null) return '—';
+    final sign = change >= 0 ? '+' : '';
+    return '$sign${_formatCurrency(change)} ($sign${percent.toStringAsFixed(2)}%)';
+  }
+
+  Widget _buildChangeStat(
+    String label,
+    double? change,
+    double? percent, {
+    required bool isLargeScreen,
+    required bool isMediumScreen,
+  }) {
+    final labelStyle = GoogleFonts.inter(
+      fontSize: isLargeScreen ? 12 : (isMediumScreen ? 11 : 10),
+      color: const Color(0xFF6B7280),
+    );
+
+    if (change == null || percent == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: labelStyle),
+          const SizedBox(height: 2),
+          Text(
+            '—',
+            style: GoogleFonts.inter(
+              fontSize: isLargeScreen ? 14 : (isMediumScreen ? 13 : 11),
+              fontWeight: FontWeight.w600,
+              color: const Color(0xFF6B7280),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final color = change >= 0
+        ? const Color(0xFF10B981)
+        : const Color(0xFFEF4444);
+    final sign = change >= 0 ? '+' : '';
+    final valueStyle = GoogleFonts.inter(
+      fontSize: isLargeScreen ? 14 : (isMediumScreen ? 13 : 11),
+      fontWeight: FontWeight.w600,
+      color: color,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: labelStyle),
+        const SizedBox(height: 2),
+        Text(
+          '$sign${_formatCurrency(change)}',
+          style: valueStyle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        Text(
+          '($sign${percent.toStringAsFixed(2)}%)',
+          style: valueStyle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
     );
   }
 

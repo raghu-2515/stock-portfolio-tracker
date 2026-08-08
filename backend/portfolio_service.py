@@ -1,6 +1,6 @@
 import pandas as pd
 import yfinance as yf
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from models import Portfolio, StockHolding, HistoricalDataPoint
@@ -60,13 +60,14 @@ class PortfolioService:
             logger.info(f"Batch fetching data for {len(all_symbols)} unique symbols: {all_symbols}")
 
             # Step 3: Batch fetch current prices (1 API call instead of N)
-            current_prices = self._batch_fetch_prices(all_symbols)
+            current_prices, prev_closes = self._batch_fetch_prices(all_symbols)
 
             # Step 4: Batch fetch stock info in parallel (N parallel calls instead of N sequential)
             stock_infos = self._batch_fetch_stock_info(all_symbols)
 
             # Step 5: Batch fetch historical data (1 API call instead of N)
             stock_histories = self._batch_fetch_historical_data(all_symbols)
+            year_start_prices = self._get_year_start_prices(stock_histories)
 
             # Step 6: Build portfolios from pre-fetched data
             portfolios = []
@@ -125,6 +126,9 @@ class PortfolioService:
 
                     weighted_beta = self._calculate_weighted_beta(holdings, total_cost)
                     historical_data = self._compute_portfolio_history(holdings, stock_histories)
+                    daily_change, daily_pct, ytd_change, ytd_pct = self._compute_change_metrics(
+                        holdings, prev_closes, year_start_prices
+                    )
 
                     portfolio = Portfolio(
                         portfolioName=portfolio_name,
@@ -133,7 +137,11 @@ class PortfolioService:
                         totalGainLoss=total_gain_loss,
                         percentageChange=percentage_change,
                         weightedBeta=weighted_beta,
-                        historicalData=historical_data
+                        historicalData=historical_data,
+                        dailyChange=daily_change,
+                        dailyChangePercent=daily_pct,
+                        ytdChange=ytd_change,
+                        ytdChangePercent=ytd_pct
                     )
                     portfolios.append(portfolio)
                     self.portfolios[portfolio_name] = portfolio
@@ -144,36 +152,43 @@ class PortfolioService:
             logger.error(f"Error processing Excel file: {e}")
             raise
 
-    def _batch_fetch_prices(self, symbols: List[str]) -> Dict[str, float]:
-        """Fetch current prices for all symbols in one yf.download() call instead of N calls."""
-        if not symbols:
-            return {}
-        try:
-            data = yf.download(symbols, period='2d', auto_adjust=True, progress=False)
-            prices = {}
-            if data.empty:
-                return prices
+    def _batch_fetch_prices(self, symbols: List[str]) -> tuple:
+        """Fetch current and previous close prices for all symbols in one yf.download() call.
 
+        Returns (prices, prev_closes) dicts keyed by symbol.
+        """
+        if not symbols:
+            return {}, {}
+        try:
+            data = yf.download(symbols, period='5d', auto_adjust=True, progress=False)
+            prices = {}
+            prev_closes = {}
+            if data.empty:
+                return prices, prev_closes
+
+            close = data.get('Close')
             if len(symbols) == 1:
-                close = data.get('Close')
                 if close is not None:
-                    last = close.dropna()
-                    if not last.empty:
-                        prices[symbols[0]] = float(last.iloc[-1])
+                    series = close.dropna()
+                    if not series.empty:
+                        prices[symbols[0]] = float(series.iloc[-1])
+                        if len(series) >= 2:
+                            prev_closes[symbols[0]] = float(series.iloc[-2])
             else:
-                close = data.get('Close')
                 if close is not None and isinstance(close, pd.DataFrame):
                     for symbol in symbols:
                         if symbol in close.columns:
                             series = close[symbol].dropna()
                             if not series.empty:
                                 prices[symbol] = float(series.iloc[-1])
+                                if len(series) >= 2:
+                                    prev_closes[symbol] = float(series.iloc[-2])
 
             logger.info(f"Batch fetched prices for {len(prices)}/{len(symbols)} symbols")
-            return prices
+            return prices, prev_closes
         except Exception as e:
             logger.error(f"Error batch fetching prices: {e}")
-            return {}
+            return {}, {}
 
     def _batch_fetch_stock_info(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
         """Fetch ticker.info for all symbols in parallel using a thread pool."""
@@ -206,7 +221,7 @@ class PortfolioService:
         return results
 
     def _batch_fetch_historical_data(self, symbols: List[str]) -> Dict[str, Any]:
-        """Fetch 5-year weekly history for all symbols in one yf.download() call."""
+        """Fetch 5-year daily history for all symbols in one yf.download() call."""
         if not symbols:
             return {}
         try:
@@ -214,7 +229,7 @@ class PortfolioService:
             start_date = end_date - timedelta(days=365 * 5)
             data = yf.download(
                 symbols, start=start_date, end=end_date,
-                interval='1wk', auto_adjust=True, progress=False
+                interval='1d', auto_adjust=True, progress=False
             )
             stock_histories = {}
             if data.empty:
@@ -238,6 +253,57 @@ class PortfolioService:
         except Exception as e:
             logger.error(f"Error batch fetching historical data: {e}")
             return {}
+
+    def _get_year_start_prices(self, stock_histories: Dict[str, Any]) -> Dict[str, float]:
+        """Get each stock's last close before Jan 1 of the current year from pre-fetched history."""
+        year_start_prices = {}
+        for symbol, series in stock_histories.items():
+            try:
+                cutoff = pd.Timestamp(datetime.now().year, 1, 1)
+                idx = series.index
+                if getattr(idx, 'tz', None) is not None:
+                    cutoff = cutoff.tz_localize(idx.tz)
+                prior = series[idx < cutoff]
+                if not prior.empty:
+                    year_start_prices[symbol] = float(prior.iloc[-1])
+            except Exception as e:
+                logger.warning(f"Could not determine year-start price for {symbol}: {e}")
+        return year_start_prices
+
+    def _compute_change_metrics(
+        self,
+        holdings: List[StockHolding],
+        prev_closes: Dict[str, float],
+        year_start_prices: Dict[str, float],
+    ) -> tuple:
+        """Compute portfolio daily and YTD change ($ and %) from per-symbol baselines."""
+        daily_change = 0.0
+        daily_base = 0.0
+        ytd_change = 0.0
+        ytd_base = 0.0
+        year_start = datetime(datetime.now().year, 1, 1)
+
+        for holding in holdings:
+            prev = prev_closes.get(holding.symbol)
+            if prev:
+                daily_change += holding.quantity * (holding.currentPrice - prev)
+                daily_base += holding.quantity * prev
+
+            purchase_date = holding.purchaseDate
+            if purchase_date is not None and purchase_date.tzinfo is not None:
+                purchase_date = purchase_date.replace(tzinfo=None)
+            bought_this_year = purchase_date is not None and purchase_date >= year_start
+
+            # Stocks bought this year measure YTD from purchase cost, not Jan 1 price
+            ys_price = year_start_prices.get(holding.symbol)
+            baseline = holding.avgCost if (bought_this_year or ys_price is None) else ys_price
+            if baseline:
+                ytd_change += holding.quantity * (holding.currentPrice - baseline)
+                ytd_base += holding.quantity * baseline
+
+        daily_pct = (daily_change / daily_base) * 100 if daily_base else 0.0
+        ytd_pct = (ytd_change / ytd_base) * 100 if ytd_base else 0.0
+        return daily_change, daily_pct, ytd_change, ytd_pct
 
     def _compute_portfolio_history(
         self, holdings: List[StockHolding], stock_histories: Dict[str, Any]
@@ -492,29 +558,15 @@ class PortfolioService:
         return round(cagr, 2)
     
     def _calculate_hold_time(self, purchase_date: datetime) -> str:
-        """Calculate human-readable hold time"""
+        """Hold time in completed calendar months, minimum 1."""
         if purchase_date is None:
             return "Unknown"
-        
+
         now = datetime.now()
-        diff = now - purchase_date
-        
-        years = diff.days // 365
-        months = (diff.days % 365) // 30
-        days = diff.days % 30
-        
-        if years > 0:
-            if months > 0:
-                return f"{years}y {months}m"
-            else:
-                return f"{years}y"
-        elif months > 0:
-            if days > 7:
-                return f"{months}m {days}d"
-            else:
-                return f"{months}m"
-        else:
-            return f"{diff.days}d"
+        months = (now.year - purchase_date.year) * 12 + (now.month - purchase_date.month)
+        if now.day < purchase_date.day:
+            months -= 1
+        return f"{max(1, months)}m"
     
     def get_portfolio(self, portfolio_name: str, sort_by: str = "symbol", sort_order: str = "asc") -> Portfolio:
         if portfolio_name not in self.portfolios:
@@ -661,8 +713,15 @@ class PortfolioService:
         
         def get_sort_key(holding: StockHolding):
             """Get the value to sort by, handling None values appropriately"""
+            # Hold time strings don't sort numerically; use purchase date instead
+            # (negated so ascending hold time = most recent purchase first)
+            if sort_by == 'holdTime':
+                if holding.purchaseDate is None:
+                    return float('inf') if not reverse_order else float('-inf')
+                return -holding.purchaseDate.timestamp()
+
             value = getattr(holding, sort_by, None)
-            
+
             if value is None:
                 # Put None values at the end regardless of sort order
                 return float('inf') if not reverse_order else float('-inf')
@@ -850,29 +909,38 @@ class PortfolioService:
                 marketCap=info.get('marketCap')
             )
 
-            # Historical Candles
+            # Historical Candles — fetch 5y once, use it for both the
+            # requested candle window and the YTD/1Y/5Y change metrics
             candles = []
             try:
-                # Determine period
-                if days <= 5:
-                    period = "5d"
-                elif days <= 30:
-                    period = "1mo"
-                elif days <= 90:
-                    period = "3mo"
-                elif days <= 180:
-                    period = "6mo"
-                elif days <= 365:
-                    period = "1y"
-                elif days <= 730:
-                    period = "2y"
-                else:
-                    period = "5y"
-
-                history = ticker.history(period=period, interval='1d')
+                history = ticker.history(period="5y", interval='1d')
 
                 if not history.empty:
-                    for idx, row in history.iterrows():
+                    closes = history['Close']
+                    tz = closes.index.tz
+                    now = datetime.now()
+
+                    def to_ts(dt):
+                        ts = pd.Timestamp(dt)
+                        return ts.tz_localize(tz) if tz is not None else ts
+
+                    def pct_from(baseline):
+                        if baseline and current_price:
+                            return (current_price - baseline) / baseline * 100
+                        return None
+
+                    ytd_prior = closes[closes.index < to_ts(datetime(now.year, 1, 1))]
+                    if not ytd_prior.empty:
+                        quote.ytdChangePercent = pct_from(float(ytd_prior.iloc[-1]))
+
+                    year_prior = closes[closes.index <= to_ts(now - timedelta(days=365))]
+                    if not year_prior.empty:
+                        quote.oneYearChangePercent = pct_from(float(year_prior.iloc[-1]))
+
+                    quote.fiveYearChangePercent = pct_from(float(closes.iloc[0]))
+
+                    window = history[history.index >= to_ts(now - timedelta(days=days))]
+                    for idx, row in window.iterrows():
                         candle = CandleData(
                             timestamp=int(idx.timestamp()),
                             open=float(row['Open']),
@@ -884,6 +952,8 @@ class PortfolioService:
                         candles.append(candle)
             except Exception as e:
                 logger.warning(f"Could not fetch historical data for {symbol}: {e}")
+
+            quote.purchasePrice = self._get_avg_purchase_price(symbol)
 
             # CAPM Calculation
             capm_data = None
@@ -912,6 +982,17 @@ class PortfolioService:
         except Exception as e:
             logger.error(f"Error fetching stock analysis for {symbol}: {e}")
             raise
+
+    def _get_avg_purchase_price(self, symbol: str) -> Optional[float]:
+        """Weighted average cost of a symbol across all loaded portfolios."""
+        total_qty = 0
+        total_cost = 0.0
+        for portfolio in self.portfolios.values():
+            for holding in portfolio.holdings:
+                if holding.symbol == symbol:
+                    total_qty += holding.quantity
+                    total_cost += holding.quantity * holding.avgCost
+        return (total_cost / total_qty) if total_qty else None
 
     def get_all_portfolio_stocks(self) -> List[Dict[str, str]]:
         """Get list of all unique stocks across all portfolios"""

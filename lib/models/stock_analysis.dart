@@ -60,6 +60,10 @@ class StockQuoteDetailed {
   final double open;
   final double previousClose;
   final int? volume;
+  final double? purchasePrice;
+  final double? ytdChangePercent;
+  final double? oneYearChangePercent;
+  final double? fiveYearChangePercent;
 
   StockQuoteDetailed({
     required this.symbol,
@@ -71,6 +75,10 @@ class StockQuoteDetailed {
     required this.open,
     required this.previousClose,
     this.volume,
+    this.purchasePrice,
+    this.ytdChangePercent,
+    this.oneYearChangePercent,
+    this.fiveYearChangePercent,
   });
 
   factory StockQuoteDetailed.fromJson(Map<String, dynamic> json) {
@@ -84,6 +92,10 @@ class StockQuoteDetailed {
       open: json['open']?.toDouble() ?? 0.0,
       previousClose: json['previousClose']?.toDouble() ?? 0.0,
       volume: json['volume']?.toInt(),
+      purchasePrice: json['purchasePrice']?.toDouble(),
+      ytdChangePercent: json['ytdChangePercent']?.toDouble(),
+      oneYearChangePercent: json['oneYearChangePercent']?.toDouble(),
+      fiveYearChangePercent: json['fiveYearChangePercent']?.toDouble(),
     );
   }
 

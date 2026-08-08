@@ -30,6 +30,10 @@ class Portfolio(BaseModel):
     percentageChange: float
     weightedBeta: Optional[float] = None
     historicalData: List[HistoricalDataPoint] = []
+    dailyChange: Optional[float] = None
+    dailyChangePercent: Optional[float] = None
+    ytdChange: Optional[float] = None
+    ytdChangePercent: Optional[float] = None
 
 class UploadResponse(BaseModel):
     success: bool
@@ -65,6 +69,10 @@ class StockQuoteDetailed(BaseModel):
     open: float
     previousClose: float
     volume: Optional[int] = None
+    purchasePrice: Optional[float] = None
+    ytdChangePercent: Optional[float] = None
+    oneYearChangePercent: Optional[float] = None
+    fiveYearChangePercent: Optional[float] = None
 
 class PriceTarget(BaseModel):
     targetMean: Optional[float] = None
